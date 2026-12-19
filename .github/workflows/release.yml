@@ -1,0 +1,151 @@
+# The White Hat IQ connector app for Windows: built, tested and, with a tag, published as a release of this repository (public, so a
+# White Hat IQ platform's build fetches it with no token, pins it in its connector.lock and serves it to signed-in people at
+# /desktop-link/download; a local install carries it unpacked). The zip holds whiq-connector.exe, the desktop driver it runs
+# (cua-driver from trycua/cua, MIT, unchanged as its makers signed it, pinned below by sha256) in driver\, README.txt and
+# THIRD_PARTY_NOTICES.txt. The release carries the zip, SHA256SUMS and connector.lock (the platform's pin format). No signing secrets:
+# the workflow's own GITHUB_TOKEN publishes. A published release is never replaced: a new version is a new tag.
+#
+#   Actions › connector-release › Run workflow (tag: connector-v0.1.0)   # build, test and publish
+#   (empty tag: build and test only; the zip is kept as the run's artifact)
+# A push to main that changes the app or this file builds and tests only (no tag: nothing is published).
+name: connector-release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'smoke-driver.mjs'
+      - 'README.txt'
+      - 'THIRD_PARTY_NOTICES.txt'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. connector-v0.1.0 (empty: build and test only)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: connector-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  DRIVER_TAG: cua-driver-rs-v0.76.7
+  DRIVER_FILE: cua-driver-rs-0.76.7-windows-x86_64.zip
+  # the release's own SHA256SUMS lists this hash for this file; it carries the driver's LICENSE and THIRD_PARTY_NOTICES.md, which ship
+  # with it (the release's -binary.zip has the same binaries without them)
+  DRIVER_SHA256: 72659ae081c8d0bdbd907992b40b4618d459b19f9fe0bd894ce24ba3065e5d31
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: build, test, publish (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Refuse a tag that is already published
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "${{ inputs.tag }}" >/dev/null 2>&1; then
+            echo "::error::release ${{ inputs.tag }} already exists; a published release is never replaced: publish a new tag"; exit 1
+          fi
+
+      - name: Rust (stable)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Unit tests
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Build (release)
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: The desktop driver, pinned by sha256
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/trycua/cua/releases/download/$env:DRIVER_TAG/$env:DRIVER_FILE" -OutFile driver.zip
+          $got = (Get-FileHash driver.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:DRIVER_SHA256) { throw "the driver's sha256 is $got, expected $env:DRIVER_SHA256" }
+          Expand-Archive driver.zip -DestinationPath driver-x
+          $d = (Get-ChildItem driver-x -Recurse -Filter cua-driver.exe | Select-Object -First 1).Directory.FullName
+          if (-not $d) { throw "the driver's zip holds no cua-driver.exe" }
+          "DRIVER_DIR=$d" >> $env:GITHUB_ENV
+          $sig = Get-AuthenticodeSignature "$d/cua-driver.exe"
+          Write-Host "cua-driver.exe signature: $($sig.Status) — $($sig.SignerCertificate.Subject)"
+
+      - name: Assemble the folder
+        shell: pwsh
+        run: |
+          $root = 'dist/whiq-connector'
+          New-Item -ItemType Directory -Force "$root/driver" | Out-Null
+          Copy-Item target/release/whiq-connector.exe $root/
+          Copy-Item "$env:DRIVER_DIR/*" "$root/driver/" -Recurse
+          Remove-Item "$root/driver/*.h"
+          Copy-Item README.txt, THIRD_PARTY_NOTICES.txt $root/
+          Get-ChildItem -Recurse $root | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+      # The app answers its version (a window app: started and waited for, its output to a file); the driver it carries starts as the
+      # app starts it (MCP over stdio, telemetry and update check off) and offers every tool the app's gate names (gate.rs).
+      - name: Smoke (the app and its driver on Windows)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/whiq-connector/whiq-connector.exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput version.txt
+          $v = (Get-Content version.txt -Raw).Trim()
+          if ($p.ExitCode -ne 0 -or $v -notmatch '^whiq-connector \d') { throw "whiq-connector --version: exit $($p.ExitCode), '$v'" }
+          Write-Host $v
+          node smoke-driver.mjs dist/whiq-connector/driver/cua-driver.exe src/gate.rs
+
+      - name: Zip, SHA256SUMS, connector.lock
+        id: zip
+        shell: pwsh
+        run: |
+          $tag = '${{ inputs.tag }}'; if (-not $tag) { $tag = "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $zip = "whiq-connector-$tag-windows-x86_64.zip"
+          Compress-Archive -Path dist/whiq-connector -DestinationPath "dist/$zip"
+          $sha = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          "$sha  $zip" | Set-Content -NoNewline -Encoding ascii dist/SHA256SUMS
+          @{ repo = '${{ github.repository }}'; tag = $tag; file = 'whiq-connector-{tag}-windows-x86_64.zip'; sha256 = $sha } | ConvertTo-Json | Set-Content -Encoding ascii dist/connector.lock
+          Get-Content dist/SHA256SUMS, dist/connector.lock | Write-Host
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Keep the zip (build-only runs too)
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiq-connector-windows-x86_64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/connector.lock
+
+      - name: Publish the release
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ inputs.tag }}"
+          notes="White Hat IQ connector for Windows x86_64: whiq-connector.exe and the desktop driver it runs (cua-driver ${DRIVER_TAG}, MIT, unchanged). The platform pins this release in connector.lock and serves the zip at /desktop-link/download. Checksums: SHA256SUMS."
+          cd dist
+          gh release create "$tag" --target "$GITHUB_SHA" --title "White Hat IQ connector $tag" --notes "$notes" "${{ steps.zip.outputs.zip }}" SHA256SUMS connector.lock
+          gh release view "$tag" --json tagName,isDraft,assets --jq '{tag: .tagName, draft: .isDraft, assets: [.assets[] | {name, size}]}'
