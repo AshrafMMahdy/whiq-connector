@@ -1,9 +1,10 @@
-# The White Hat IQ connector app for Windows: built, tested and, with a tag, published as a release of this repository (public, so a
-# White Hat IQ platform's build fetches it with no token, pins it in its connector.lock and serves it to signed-in people at
-# /desktop-link/download; a local install carries it unpacked). The zip holds whiq-connector.exe, the desktop driver it runs
-# (cua-driver from trycua/cua, MIT, unchanged as its makers signed it, pinned below by sha256) in driver\, README.txt and
-# THIRD_PARTY_NOTICES.txt. The release carries the zip, SHA256SUMS and connector.lock (the platform's pin format). No signing secrets:
-# the workflow's own GITHUB_TOKEN publishes. A published release is never replaced: a new version is a new tag.
+# The White Hat IQ connector app for Windows: built, tested and, with a tag, published as a release of this repository (public, so
+# a White Hat IQ platform's build fetches it with no token, pins it in its connector.lock, and serves the per-user installer
+# (installer/connector.wxs, WiX 5) to signed-in people at /desktop-link/download; a local install carries the zip unpacked). Both
+# hold whiq-connector.exe, the desktop driver it runs (cua-driver from trycua/cua, MIT, unchanged as its makers signed it, pinned
+# below by sha256) in driver\, README.txt and THIRD_PARTY_NOTICES.txt. The release carries the installer, the zip, SHA256SUMS and
+# connector.lock (the platform's pin format). No signing secrets: the workflow's own GITHUB_TOKEN publishes. A published release
+# is never replaced: a new version is a new tag, named after Cargo.toml's version.
 #
 #   Actions › connector-release › Run workflow (tag: connector-v0.1.0)   # build, test and publish
 #   (empty tag: build and test only; the zip is kept as the run's artifact)
@@ -21,6 +22,7 @@ on:
       - 'smoke-driver.mjs'
       - 'README.txt'
       - 'THIRD_PARTY_NOTICES.txt'
+      - 'installer/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -53,6 +55,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: The tag names the app's own version (Cargo.toml), which the installer carries
+        if: inputs.tag != ''
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "${{ inputs.tag }}" != "connector-v$v" ]; then
+            echo "::error::the tag ${{ inputs.tag }} does not name the app's version $v (Cargo.toml): publish connector-v$v, or change the version first"; exit 1
+          fi
 
       - name: Refuse a tag that is already published
         if: inputs.tag != ''
@@ -115,25 +126,73 @@ jobs:
           Write-Host $v
           node smoke-driver.mjs dist/whiq-connector/driver/cua-driver.exe src/gate.rs
 
+      - name: WiX (the installer's toolset, pinned)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix --version
+
+      # the per-user installer (installer/connector.wxs): the same folder as the zip, the Start menu, and whiq-connector: for the chat
+      - name: Installer (MSI)
+        id: msi
+        shell: pwsh
+        run: |
+          $tag = '${{ inputs.tag }}'; if (-not $tag) { $tag = "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $msi = "whiq-connector-$tag-windows-x86_64.msi"
+          wix build installer/connector.wxs -arch x64 -d "Version=$v" -d "Dist=dist\whiq-connector" -o "dist/$msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
+          "msi=$msi" >> $env:GITHUB_OUTPUT
+
+      # installed as a person would (no administrator rights), checked, then uninstalled: nothing of it is left
+      - name: Smoke (install, the link scheme, uninstall)
+        shell: pwsh
+        run: |
+          $msi = "dist/${{ steps.msi.outputs.msi }}"
+          $p = Start-Process msiexec -ArgumentList "/i `"$((Resolve-Path $msi).Path)`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "install: exit $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\White Hat IQ connector'
+          foreach ($f in 'whiq-connector.exe', 'driver\cua-driver.exe', 'README.txt', 'THIRD_PARTY_NOTICES.txt') { if (-not (Test-Path (Join-Path $dir $f))) { throw "installed: $f is missing" } }
+          $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\whiq-connector\shell\open\command').'(default)'
+          if ($cmd -ne "`"$dir\whiq-connector.exe`" `"%1`"") { throw "the link scheme's command is '$cmd'" }
+          if ($null -eq (Get-ItemProperty 'HKCU:\Software\Classes\whiq-connector').'URL Protocol') { throw 'whiq-connector: is not registered as a link scheme' }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\White Hat IQ connector.lnk'))) { throw 'no Start menu entry' }
+          $p = Start-Process -FilePath "$dir\whiq-connector.exe" -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput iv.txt
+          if ($p.ExitCode -ne 0) { throw "the installed app: --version exit $($p.ExitCode)" }
+          Write-Host "installed: $((Get-Content iv.txt -Raw).Trim())"
+          # "Start with Windows" (written by the app when ticked) goes with the uninstall
+          New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WhiteHatIQConnector -Value "`"$dir\whiq-connector.exe`" --minimized" -Force | Out-Null
+          $p = Start-Process msiexec -ArgumentList "/x `"$((Resolve-Path $msi).Path)`" /qn /l*v uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "uninstall: exit $($p.ExitCode)" }
+          if (Test-Path "$dir\whiq-connector.exe") { throw 'uninstalled: the app is still there' }
+          if (Test-Path 'HKCU:\Software\Classes\whiq-connector') { throw 'uninstalled: the link scheme is still registered' }
+          if ($null -ne (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).WhiteHatIQConnector) { throw 'uninstalled: Start with Windows is still set' }
+          Write-Host 'installed and uninstalled cleanly'
+
       - name: Zip, SHA256SUMS, connector.lock
         id: zip
         shell: pwsh
         run: |
           $tag = '${{ inputs.tag }}'; if (-not $tag) { $tag = "dev-$($env:GITHUB_SHA.Substring(0,7))" }
           $zip = "whiq-connector-$tag-windows-x86_64.zip"
+          $msi = '${{ steps.msi.outputs.msi }}'
           Compress-Archive -Path dist/whiq-connector -DestinationPath "dist/$zip"
-          $sha = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower()
-          "$sha  $zip" | Set-Content -NoNewline -Encoding ascii dist/SHA256SUMS
-          @{ repo = '${{ github.repository }}'; tag = $tag; file = 'whiq-connector-{tag}-windows-x86_64.zip'; sha256 = $sha } | ConvertTo-Json | Set-Content -Encoding ascii dist/connector.lock
+          $zsha = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          $msha = (Get-FileHash "dist/$msi" -Algorithm SHA256).Hash.ToLower()
+          "$zsha  $zip`n$msha  $msi" | Set-Content -NoNewline -Encoding ascii dist/SHA256SUMS
+          [ordered]@{ repo = '${{ github.repository }}'; tag = $tag; assets = [ordered]@{
+            zip = [ordered]@{ file = 'whiq-connector-{tag}-windows-x86_64.zip'; sha256 = $zsha };
+            msi = [ordered]@{ file = 'whiq-connector-{tag}-windows-x86_64.msi'; sha256 = $msha } } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii dist/connector.lock
           Get-Content dist/SHA256SUMS, dist/connector.lock | Write-Host
           "zip=$zip" >> $env:GITHUB_OUTPUT
 
-      - name: Keep the zip (build-only runs too)
+      - name: Keep the zip and the installer (build-only runs too)
         uses: actions/upload-artifact@v4
         with:
           name: whiq-connector-windows-x86_64
           path: |
             dist/*.zip
+            dist/*.msi
             dist/SHA256SUMS
             dist/connector.lock
 
@@ -145,7 +204,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="${{ inputs.tag }}"
-          notes="White Hat IQ connector for Windows x86_64: whiq-connector.exe and the desktop driver it runs (cua-driver ${DRIVER_TAG}, MIT, unchanged). The platform pins this release in connector.lock and serves the zip at /desktop-link/download. Checksums: SHA256SUMS."
+          notes="White Hat IQ connector for Windows x86_64: the per-user installer (.msi, unsigned) and the same app as a zip — whiq-connector.exe and the desktop driver it runs (cua-driver ${DRIVER_TAG}, MIT, unchanged). A platform pins this release in connector.lock, serves the installer at /desktop-link/download, and a local install carries the zip. Checksums: SHA256SUMS."
           cd dist
-          gh release create "$tag" --target "$GITHUB_SHA" --title "White Hat IQ connector $tag" --notes "$notes" "${{ steps.zip.outputs.zip }}" SHA256SUMS connector.lock
+          gh release create "$tag" --target "$GITHUB_SHA" --title "White Hat IQ connector $tag" --notes "$notes" "${{ steps.zip.outputs.zip }}" "${{ steps.msi.outputs.msi }}" SHA256SUMS connector.lock
           gh release view "$tag" --json tagName,isDraft,assets --jq '{tag: .tagName, draft: .isDraft, assets: [.assets[] | {name, size}]}'

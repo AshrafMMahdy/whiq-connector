@@ -1,0 +1,74 @@
+<!--
+  The White Hat IQ connector's installer (owner 2026-12-19: "yes do the MSI installer"): per user, so no administrator rights are
+  needed. It puts the app and its desktop driver in %LOCALAPPDATA%\Programs\White Hat IQ connector, adds it to the Start menu, and
+  registers whiq-connector: for this user — the platform's "Link your computer" card opens the connector with it ("Open the
+  connector"), handing over the platform's address. Unsigned (owner 2026-12-19): Windows shows its SmartScreen warning.
+  Built by .github/workflows/release.yml with WiX 5:
+    wix build installer/connector.wxs -arch x64 -d Version=X.Y.Z -d Dist=dist\whiq-connector -o whiq-connector-....msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="White Hat IQ connector" Manufacturer="White Hat IQ" Version="$(Version)" Scope="perUser"
+           UpgradeCode="3637C282-4C80-447D-9CD4-AC8F32B93F61" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer White Hat IQ connector is already installed for you." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPCONTACT" Value="White Hat IQ" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="White Hat IQ connector">
+          <Directory Id="DRIVERFOLDER" Name="driver" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Component Id="Exe">
+        <File Id="ConnectorExe" Source="$(Dist)\whiq-connector.exe" />
+      </Component>
+      <Component Id="Readme">
+        <File Source="$(Dist)\README.txt" />
+      </Component>
+      <Component Id="Notices">
+        <File Source="$(Dist)\THIRD_PARTY_NOTICES.txt" />
+      </Component>
+      <!-- the desktop driver (cua-driver, MIT) as its makers ship it, with its licence and notices -->
+      <Files Directory="DRIVERFOLDER" Include="$(Dist)\driver\**" />
+
+      <!-- the chat's "Open the connector": whiq-connector://link?platform=… opens this app for this user -->
+      <Component Id="LinkScheme">
+        <RegistryKey Root="HKCU" Key="Software\Classes\whiq-connector">
+          <RegistryValue Type="string" Value="URL:White Hat IQ connector" KeyPath="yes" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[#ConnectorExe]&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[#ConnectorExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu">
+        <Shortcut Id="StartMenuShortcut" Name="White Hat IQ connector" Target="[#ConnectorExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\White Hat IQ\Connector" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="App" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+
+    <!-- a running connector holds its files: it is closed (with its driver) before they are replaced or removed -->
+    <CustomAction Id="CloseConnector" Directory="TARGETDIR" ExeCommand="&quot;[System64Folder]taskkill.exe&quot; /im whiq-connector.exe /t /f" Execute="immediate" Return="ignore" />
+    <!-- uninstalled: its "Start with Windows" entry (the app writes it when the person ticks it) goes too -->
+    <CustomAction Id="ForgetStartWithWindows" Directory="TARGETDIR" ExeCommand="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v WhiteHatIQConnector /f" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="CloseConnector" Before="InstallValidate" />
+      <Custom Action="ForgetStartWithWindows" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
