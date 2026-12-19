@@ -140,7 +140,9 @@ jobs:
           $tag = '${{ inputs.tag }}'; if (-not $tag) { $tag = "dev-$($env:GITHUB_SHA.Substring(0,7))" }
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $msi = "whiq-connector-$tag-windows-x86_64.msi"
-          wix build installer/connector.wxs -arch x64 -d "Version=$v" -d "Dist=dist\whiq-connector" -o "dist/$msi"
+          # an absolute folder (WiX resolves a relative one from the .wxs, and harvested nothing); a warning stops the build
+          $dist = (Resolve-Path dist/whiq-connector).Path
+          wix build installer/connector.wxs -arch x64 -wx -d "Version=$v" -d "Dist=$dist" -o "dist/$msi"
           if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
           "msi=$msi" >> $env:GITHUB_OUTPUT
 

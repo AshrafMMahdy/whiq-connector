@@ -4,7 +4,7 @@
   registers whiq-connector: for this user — the platform's "Link your computer" card opens the connector with it ("Open the
   connector"), handing over the platform's address. Unsigned (owner 2026-12-19): Windows shows its SmartScreen warning.
   Built by .github/workflows/release.yml with WiX 5:
-    wix build installer/connector.wxs -arch x64 -d Version=X.Y.Z -d Dist=dist\whiq-connector -o whiq-connector-....msi
+    wix build installer/connector.wxs -arch x64 -wx -d Version=X.Y.Z -d Dist=<the app's folder, absolute> -o whiq-connector-....msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="White Hat IQ connector" Manufacturer="White Hat IQ" Version="$(Version)" Scope="perUser"
