@@ -26,10 +26,20 @@ pub struct View {
     pub start_with_windows: bool,
     /// The last thing that went wrong, in words, until the next change.
     pub problem: String,
+    /// A platform the chat's "Open the connector" asked to link to: the window asks the person first (handoff.rs).
+    pub offer: Option<String>,
+    /// The code is typed in the chat's "Link your computer" card (no page is opened for it).
+    pub code_in_chat: bool,
+    /// Counts the times the window was asked to come to the front (the chat's link reached it).
+    pub raise: u64,
 }
 
 pub enum Cmd {
     Link(String),
+    /// The chat's link handed over a platform's address (checked again here: it came from outside the window).
+    Offer(String),
+    AcceptOffer,
+    DeclineOffer,
     CancelLink,
     OpenCodePage,
     Stop,

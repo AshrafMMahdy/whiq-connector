@@ -4,6 +4,7 @@
 use crate::config::{self, AllowedApp, Config};
 use crate::driver::Driver;
 use crate::gate::{self, Gate, Kind};
+use crate::handoff;
 use crate::net;
 use crate::state::{Cmd, Shared};
 use futures_util::{SinkExt, StreamExt};
@@ -387,19 +388,59 @@ pub async fn run(opts: Opts, shared: Shared, mut cmds: mpsc::UnboundedReceiver<C
     }
 }
 
+/// Start linking to `p` (a new pairing code); `in_chat`: the code is typed on the chat's card, so no page is opened for it.
+async fn link_to(ctx: &Ctx, p: &str, in_chat: bool, linking: &mut bool) {
+    {
+        let mut cfg = ctx.cfg.lock().await;
+        cfg.platform = p.trim().trim_end_matches('/').to_string();
+        cfg.token.clear();
+        cfg.email.clear();
+    }
+    save(ctx).await;
+    ctx.shared.update(|v| { v.code_in_chat = in_chat; v.offer = None; });
+    *linking = true;
+}
+
+/// The chat's "Open the connector" handed over a platform (item 69.4). Its own platform, linked: nothing to ask (the window comes forward,
+/// and a computer not connected now dials at once — true). Another, or none yet: the window asks the person "Link this computer to …?".
+async fn offer(ctx: &Ctx, p: &str, connected: bool) -> bool {
+    let p = match handoff::origin_of(p) {
+        Ok(p) => p,
+        Err(e) => { ctx.shared.update(|v| v.problem = format!("The chat's link was not used: {e}.")); return false; }
+    };
+    let (cur, linked) = { let c = ctx.cfg.lock().await; (c.platform.clone(), !c.token.is_empty()) };
+    let pairing_here = ctx.shared.get().code.is_some() && handoff::same_platform(&cur, &p);
+    ctx.shared.update(|v| { v.raise += 1; v.problem.clear(); });
+    if handoff::same_platform(&cur, &p) && linked {
+        say(ctx, &format!("ALREADY {p}"));
+        return !connected;
+    }
+    if pairing_here {
+        // its code is already shown: typed on the chat's card
+        ctx.shared.update(|v| v.code_in_chat = true);
+        say(ctx, &format!("PAIRING {p}"));
+        return false;
+    }
+    say(ctx, &format!("OFFER {p}"));
+    ctx.shared.update(|v| v.offer = Some(p));
+    false
+}
+
 /// A command while not connected; true when the link should be made (again) now.
 async fn local_cmd(ctx: &Ctx, c: Cmd, linking: &mut bool) -> bool {
     match c {
         Cmd::Link(p) => {
-            {
-                let mut cfg = ctx.cfg.lock().await;
-                cfg.platform = p.trim().trim_end_matches('/').to_string();
-                cfg.token.clear();
-                cfg.email.clear();
-            }
-            save(ctx).await;
-            *linking = true;
+            link_to(ctx, &p, false, linking).await;
             true
+        }
+        Cmd::Offer(p) => offer(ctx, &p, false).await,
+        Cmd::AcceptOffer => match ctx.shared.get().offer {
+            Some(p) => { link_to(ctx, &p, true, linking).await; true }
+            None => false,
+        },
+        Cmd::DeclineOffer => {
+            ctx.shared.update(|v| v.offer = None);
+            false
         }
         Cmd::CancelLink => {
             *linking = false;
@@ -491,6 +532,19 @@ async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::U
                     return After::Idle;
                 }
                 Some(Cmd::Link(p)) => { let _ = tx.close().await; local_cmd(ctx, Cmd::Link(p), linking).await; return After::Now; }
+                Some(Cmd::Offer(p)) => { offer(ctx, &p, ctx.shared.get().connected).await; }
+                Some(Cmd::AcceptOffer) => {
+                    let Some(p) = ctx.shared.get().offer else { continue };
+                    // linked to another platform: that link is removed there too (it would list a computer that never comes back)
+                    if !token.is_empty() && !handoff::same_platform(platform, &p) {
+                        let _ = tx.send(Message::Text(json!({ "type": "unlink" }).to_string())).await;
+                        say(ctx, "UNLINKED");
+                    }
+                    let _ = tx.close().await;
+                    link_to(ctx, &p, true, linking).await;
+                    ctx.shared.update(|v| { v.working.clear(); v.connected = false; });
+                    return After::Now;
+                }
                 Some(Cmd::CancelLink) => { let _ = tx.close().await; local_cmd(ctx, Cmd::CancelLink, linking).await; return After::Idle; }
                 Some(Cmd::ReconnectNow) => { let _ = tx.close().await; return After::Now; }
                 Some(other) => { local_cmd(ctx, other, linking).await; }
@@ -538,8 +592,10 @@ async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::U
                                 let code = m.get("code").and_then(Value::as_str).unwrap_or_default().to_string();
                                 let page = format!("{}{}", platform.trim_end_matches('/'), m.get("path").and_then(Value::as_str).unwrap_or("/desktop-link"));
                                 say(ctx, &format!("PAIR {code}"));
-                                ctx.shared.update(|v| { v.code = Some(code); v.code_page = page.clone(); v.status = "Type the code on the platform's page".into(); });
-                                if ctx.opts.open_browser { let _ = open::that_detached(page); }
+                                let in_chat = ctx.shared.get().code_in_chat;
+                                ctx.shared.update(|v| { v.code = Some(code); v.code_page = page.clone(); v.status = if in_chat { "Type the code in your chat".into() } else { "Type the code on the platform's page".into() }; });
+                                // from the chat's card the code is typed there; from the window's own Link, on the platform's page
+                                if ctx.opts.open_browser && !in_chat { let _ = open::that_detached(page); }
                             }
                             Some("linked") => {
                                 let token = m.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -551,7 +607,7 @@ async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::U
                                 }
                                 *linking = false;
                                 save(ctx).await;
-                                ctx.shared.update(|v| v.code = None);
+                                ctx.shared.update(|v| { v.code = None; v.code_in_chat = false; });
                                 say(ctx, &format!("LINKED {email}"));
                                 let _ = tx.send(Message::Text(json!({ "type": "hello", "token": token, "origin": platform }).to_string())).await;
                             }

@@ -2,17 +2,21 @@
 //! on a person's computer that links it to their White Hat IQ platform — hosted, a company's own, or a local install — so its agents can
 //! use the apps the person allows, through the open-source desktop driver it carries. It dials out; nothing has to reach the computer.
 //!
-//! whiq-connector [--platform URL] [--minimized] [--config FILE] [--driver FILE] [--headless] [--no-browser]
+//! whiq-connector [whiq-connector://link?platform=URL] [--platform URL] [--minimized] [--config FILE] [--driver FILE] [--headless] [--no-browser]
+//!   whiq-connector://link?platform=URL   the chat's "Open the connector" (item 69.4, registered by the installer): the window asks
+//!                 "Link this computer to …?" and the code it then shows is typed on the chat's card; a connector already running is
+//!                 handed it instead (handoff.rs)
 //!   --platform    the address to link to (a local install starts it with its own)
 //!   WHIQ_CONNECTOR_LINK (environment, "TOKEN EMAIL"): the link a local install made for the person who pressed "Start" on its own
 //!                 /desktop-link page — the platform on this same computer started the app, so no code is typed (item 69.1)
-//!   --headless    no window: one line per event on stdout, commands on stdin ("link URL", "stop", "unlink", "reconnect", "choose",
-//!                 "remove APP") — for tests and for running it from another program
+//!   --headless    no window: one line per event on stdout, commands on stdin ("link URL", "offer LINK", "accept", "decline", "stop",
+//!                 "unlink", "reconnect", "choose", "remove APP") — for tests and for running it from another program
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod config;
 mod driver;
 mod gate;
+mod handoff;
 mod link;
 mod net;
 mod state;
@@ -25,6 +29,8 @@ use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 struct Args {
+    /// The chat's link (whiq-connector://link?platform=…), as the platform's origin.
+    offer: Option<String>,
     platform: Option<String>,
     minimized: bool,
     config: Option<PathBuf>,
@@ -34,7 +40,7 @@ struct Args {
 }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { platform: None, minimized: false, config: None, driver: None, headless: false, no_browser: false };
+    let mut a = Args { offer: None, platform: None, minimized: false, config: None, driver: None, headless: false, no_browser: false };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -48,6 +54,7 @@ fn args() -> Result<Args, String> {
                 println!("whiq-connector {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            link if link.to_ascii_lowercase().starts_with("whiq-connector:") => a.offer = Some(handoff::platform_of(link)?),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -58,14 +65,26 @@ fn main() {
     let a = match args() {
         Ok(a) => a,
         Err(e) => {
+            // started from a link in the browser, the person sees it (a window app has no console)
+            #[cfg(windows)]
+            win::message("White Hat IQ connector", &format!("The connector was not started: {e}."));
             eprintln!("whiq-connector: {e}");
             std::process::exit(2);
         }
     };
     // one connector per signed-in user: a second one would fight the first over the link and its settings file. Exit code 3 tells the
-    // platform that started it (a local install) that one already runs.
+    // platform that started it (a local install) that one already runs. The chat's link is handed to the running one instead.
     #[cfg(windows)]
     if !a.headless && win::already_running() {
+        if let Some(p) = &a.offer {
+            match handoff::forward(p) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    win::message("White Hat IQ connector", &format!("The White Hat IQ connector is already running, and the chat's link could not reach it ({e}). Close the connector (its window is in the taskbar), then press \"Open the connector\" in the chat again."));
+                    std::process::exit(3);
+                }
+            }
+        }
         win::message("White Hat IQ connector", "The White Hat IQ connector is already running on this computer: its window is in the taskbar.");
         std::process::exit(3);
     }
@@ -96,6 +115,9 @@ fn main() {
     }
     let shared = Shared::new(View { platform: cfg.platform.clone(), problem: unreadable.unwrap_or_default(), ..View::default() });
     let (tx, rx) = mpsc::unbounded_channel::<Cmd>();
+    if let Some(p) = &a.offer {
+        let _ = tx.send(Cmd::Offer(p.clone()));
+    }
     let opts = link::Opts {
         config_path,
         driver_path: a.driver.clone().unwrap_or_else(driver::default_path),
@@ -114,6 +136,12 @@ fn main() {
                     let mut w = l.splitn(2, ' ');
                     let c = match (w.next().unwrap_or(""), w.next().unwrap_or("").trim()) {
                         ("link", url) => Cmd::Link(url.to_string()),
+                        ("offer", link) => match handoff::platform_of(link) {
+                            Ok(p) => Cmd::Offer(p),
+                            Err(e) => { println!("REFUSED {e}"); continue }
+                        },
+                        ("accept", _) => Cmd::AcceptOffer,
+                        ("decline", _) => Cmd::DeclineOffer,
                         ("stop", _) => Cmd::Stop,
                         ("unlink", _) => Cmd::Unlink,
                         ("reconnect", _) => Cmd::ReconnectNow,
@@ -130,6 +158,9 @@ fn main() {
     }
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let shared2 = shared.clone();
+    // the chat's later links reach this connector (handoff.rs)
+    #[cfg(windows)]
+    rt.spawn(handoff::serve(tx.clone(), shared.clone()));
     std::thread::spawn(move || rt.block_on(link::run(opts, shared2, rx, cfg)));
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_title("White Hat IQ connector").with_inner_size([420.0, 460.0]),

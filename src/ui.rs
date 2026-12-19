@@ -11,6 +11,8 @@ pub struct App {
     cmds: mpsc::UnboundedSender<Cmd>,
     address: String,
     was_working: bool,
+    /// The last time the chat's link asked the window to come to the front (View::raise).
+    raised: u64,
 }
 
 impl App {
@@ -25,8 +27,8 @@ impl App {
         style.visuals.widgets.active.rounding = Rounding::same(10.0);
         style.visuals.window_rounding = Rounding::same(16.0);
         cc.egui_ctx.set_style(style);
-        let address = shared.get().platform;
-        App { shared, cmds, address, was_working: false }
+        let v = shared.get();
+        App { shared, cmds, address: v.platform, was_working: false, raised: 0 }
     }
     fn send(&self, c: Cmd) {
         let _ = self.cmds.send(c);
@@ -45,6 +47,12 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let v = self.shared.get();
+        // the chat's "Open the connector" reached this window: shown and brought to the front (the browser let it)
+        if v.raise != self.raised {
+            self.raised = v.raise;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         let working = !v.working.is_empty();
         if working != self.was_working {
             // while an agent works: shown and above other windows, never taking the focus from the person's app (a restore through
@@ -88,14 +96,35 @@ impl eframe::App for App {
                     }
                 });
             }
+            if let Some(p) = &v.offer {
+                card(ui, |ui| {
+                    ui.label(RichText::new(format!("Link this computer to {p}?")).strong());
+                    if v.linked && !v.platform.is_empty() {
+                        ui.label(format!("It is linked to {} now: that link is removed.", v.platform));
+                    }
+                    ui.label(RichText::new("Only if you pressed \"Open the connector\" in your own White Hat IQ chat. Its agents can then ask to use the apps you allow here.").small());
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Link").strong()).clicked() {
+                            self.send(Cmd::AcceptOffer);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.send(Cmd::DeclineOffer);
+                        }
+                    });
+                });
+            }
             if let Some(code) = &v.code {
                 card(ui, |ui| {
-                    ui.label("Type this code on the platform's page, then press Allow:");
+                    ui.label(if v.code_in_chat {
+                        "Type this code in your White Hat IQ chat, on the card \"Link your computer\", then press Allow:"
+                    } else {
+                        "Type this code on the platform's page, then press Allow:"
+                    });
                     ui.label(RichText::new(code).monospace().size(30.0).strong());
                     ui.label(RichText::new(format!("The page: {}", v.code_page)).small());
                     ui.label(RichText::new("Only you should see this code — never send it to anyone.").small());
                     ui.horizontal(|ui| {
-                        if ui.button("Open the page again").clicked() {
+                        if ui.button(if v.code_in_chat { "Open the platform's page" } else { "Open the page again" }).clicked() {
                             self.send(Cmd::OpenCodePage);
                         }
                         if ui.button("Cancel").clicked() {
