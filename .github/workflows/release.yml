@@ -156,7 +156,7 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\White Hat IQ connector'
           foreach ($f in 'whiq-connector.exe', 'driver\cua-driver.exe', 'README.txt', 'THIRD_PARTY_NOTICES.txt') { if (-not (Test-Path (Join-Path $dir $f))) { throw "installed: $f is missing" } }
           $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\whiq-connector\shell\open\command').'(default)'
-          if ($cmd -ne "`"$dir\whiq-connector.exe`" `"%1`"") { throw "the link scheme's command is '$cmd'" }
+          if ($cmd -ne "`"$dir\whiq-connector.exe`" -- `"%1`"") { throw "the link scheme's command is '$cmd'" }
           if ($null -eq (Get-ItemProperty 'HKCU:\Software\Classes\whiq-connector').'URL Protocol') { throw 'whiq-connector: is not registered as a link scheme' }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\White Hat IQ connector.lnk'))) { throw 'no Start menu entry' }
           $p = Start-Process -FilePath "$dir\whiq-connector.exe" -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput iv.txt

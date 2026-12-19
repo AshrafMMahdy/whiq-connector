@@ -434,9 +434,9 @@ async fn local_cmd(ctx: &Ctx, c: Cmd, linking: &mut bool) -> bool {
             true
         }
         Cmd::Offer(p) => offer(ctx, &p, false).await,
-        Cmd::AcceptOffer => match ctx.shared.get().offer {
-            Some(p) => { link_to(ctx, &p, true, linking).await; true }
-            None => false,
+        Cmd::AcceptOffer(seen) => match ctx.shared.get().offer {
+            Some(p) if p == seen => { link_to(ctx, &p, true, linking).await; true }
+            _ => false,
         },
         Cmd::DeclineOffer => {
             ctx.shared.update(|v| v.offer = None);
@@ -533,8 +533,8 @@ async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::U
                 }
                 Some(Cmd::Link(p)) => { let _ = tx.close().await; local_cmd(ctx, Cmd::Link(p), linking).await; return After::Now; }
                 Some(Cmd::Offer(p)) => { offer(ctx, &p, ctx.shared.get().connected).await; }
-                Some(Cmd::AcceptOffer) => {
-                    let Some(p) = ctx.shared.get().offer else { continue };
+                Some(Cmd::AcceptOffer(seen)) => {
+                    let Some(p) = ctx.shared.get().offer.filter(|p| *p == seen) else { continue };
                     // linked to another platform: that link is removed there too (it would list a computer that never comes back)
                     if !token.is_empty() && !handoff::same_platform(platform, &p) {
                         let _ = tx.send(Message::Text(json!({ "type": "unlink" }).to_string())).await;

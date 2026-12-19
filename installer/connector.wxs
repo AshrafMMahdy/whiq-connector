@@ -44,7 +44,7 @@
             <RegistryValue Type="string" Value="&quot;[#ConnectorExe]&quot;,0" />
           </RegistryKey>
           <RegistryKey Key="shell\open\command">
-            <RegistryValue Type="string" Value="&quot;[#ConnectorExe]&quot; &quot;%1&quot;" />
+            <RegistryValue Type="string" Value="&quot;[#ConnectorExe]&quot; -- &quot;%1&quot;" />
           </RegistryKey>
         </RegistryKey>
       </Component>

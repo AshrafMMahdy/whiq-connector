@@ -105,7 +105,7 @@ impl eframe::App for App {
                     ui.label(RichText::new("Only if you pressed \"Open the connector\" in your own White Hat IQ chat. Its agents can then ask to use the apps you allow here.").small());
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new("Link").strong()).clicked() {
-                            self.send(Cmd::AcceptOffer);
+                            self.send(Cmd::AcceptOffer(p.clone()));
                         }
                         if ui.button("Cancel").clicked() {
                             self.send(Cmd::DeclineOffer);

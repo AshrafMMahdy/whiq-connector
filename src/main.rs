@@ -2,7 +2,8 @@
 //! on a person's computer that links it to their White Hat IQ platform — hosted, a company's own, or a local install — so its agents can
 //! use the apps the person allows, through the open-source desktop driver it carries. It dials out; nothing has to reach the computer.
 //!
-//! whiq-connector [whiq-connector://link?platform=URL] [--platform URL] [--minimized] [--config FILE] [--driver FILE] [--headless] [--no-browser]
+//! whiq-connector [--] whiq-connector://link?platform=URL   (alone)
+//! whiq-connector [--platform URL] [--minimized] [--config FILE] [--driver FILE] [--headless] [--no-browser]
 //!   whiq-connector://link?platform=URL   the chat's "Open the connector" (item 69.4, registered by the installer): the window asks
 //!                 "Link this computer to …?" and the code it then shows is typed on the chat's card; a connector already running is
 //!                 handed it instead (handoff.rs)
@@ -40,8 +41,27 @@ struct Args {
 }
 
 fn args() -> Result<Args, String> {
+    parse(std::env::args().skip(1).collect())
+}
+
+fn is_link(x: &str) -> bool {
+    x.to_ascii_lowercase().starts_with("whiq-connector:")
+}
+
+fn parse(v: Vec<String>) -> Result<Args, String> {
     let mut a = Args { offer: None, platform: None, minimized: false, config: None, driver: None, headless: false, no_browser: false };
-    let mut it = std::env::args().skip(1);
+    // A chat's link opens the connector alone: the installer registers `"…whiq-connector.exe" -- "%1"`, so whatever a page puts in
+    // the link stays one argument after `--` — and a link beside any other argument (another driver, another settings file) is refused.
+    if v.iter().any(|x| x == "--" || is_link(x)) {
+        let link = match v.as_slice() {
+            [d, l] if d == "--" && is_link(l) => l,
+            [l] if is_link(l) => l,
+            _ => return Err(format!("a whiq-connector link opens the connector alone, and this one came with other arguments ({}) — refused, as a page may have tried to slip options in with it. Press \"Open the connector\" in the chat again", v.len())),
+        };
+        a.offer = Some(handoff::platform_of(link)?);
+        return Ok(a);
+    }
+    let mut it = v.into_iter();
     while let Some(x) = it.next() {
         match x.as_str() {
             "--platform" => a.platform = Some(it.next().ok_or("--platform needs an address")?),
@@ -54,7 +74,6 @@ fn args() -> Result<Args, String> {
                 println!("whiq-connector {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            link if link.to_ascii_lowercase().starts_with("whiq-connector:") => a.offer = Some(handoff::platform_of(link)?),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -129,6 +148,7 @@ fn main() {
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
         rt.block_on(async move {
             let tx2 = tx.clone();
+            let offered = shared.clone();
             tokio::spawn(async move {
                 use tokio::io::AsyncBufReadExt;
                 let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -140,7 +160,10 @@ fn main() {
                             Ok(p) => Cmd::Offer(p),
                             Err(e) => { println!("REFUSED {e}"); continue }
                         },
-                        ("accept", _) => Cmd::AcceptOffer,
+                        ("accept", _) => match offered.get().offer {
+                            Some(p) => Cmd::AcceptOffer(p),
+                            None => { println!("REFUSED no link is offered: nothing to accept"); continue }
+                        },
                         ("decline", _) => Cmd::DeclineOffer,
                         ("stop", _) => Cmd::Stop,
                         ("unlink", _) => Cmd::Unlink,
@@ -179,5 +202,28 @@ fn main() {
         win::message("White Hat IQ connector", &why);
         eprintln!("whiq-connector: {why}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    fn v(x: &[&str]) -> Vec<String> {
+        x.iter().map(|s| s.to_string()).collect()
+    }
+    const LINK: &str = "whiq-connector://link?platform=https%3A%2F%2Fapp.example.com";
+
+    #[test]
+    fn a_link_opens_the_connector_alone() {
+        assert_eq!(parse(v(&["--", LINK])).unwrap().offer.as_deref(), Some("https://app.example.com"));
+        assert_eq!(parse(v(&[LINK])).unwrap().offer.as_deref(), Some("https://app.example.com"));
+        // what a crafted link could add, after `--` or around the link: refused, nothing taken from it
+        for bad in [vec!["--", LINK, "--driver", "C:\\x.exe"], vec!["--", LINK, "--config", "x.json"], vec![LINK, "--driver", "x"], vec!["--driver", "x", LINK], vec!["--", "--driver", "x"], vec!["--"]] {
+            let e = parse(v(&bad)).err().unwrap_or_default();
+            assert!(e.contains("opens the connector alone"), "{bad:?}: {e}");
+        }
+        // the options of a start by hand still work
+        let a = parse(v(&["--platform", "https://a.b", "--minimized"])).unwrap();
+        assert!(a.offer.is_none() && a.minimized && a.platform.as_deref() == Some("https://a.b"));
     }
 }

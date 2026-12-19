@@ -38,7 +38,9 @@ pub enum Cmd {
     Link(String),
     /// The chat's link handed over a platform's address (checked again here: it came from outside the window).
     Offer(String),
-    AcceptOffer,
+    /// The platform the person saw on the card and pressed Link for: taken only while it is still the card's (a newer link handed over
+    /// meanwhile replaces the card, and the press is not carried over to it).
+    AcceptOffer(String),
     DeclineOffer,
     CancelLink,
     OpenCodePage,
