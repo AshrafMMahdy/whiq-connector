@@ -16,7 +16,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Shared, cmds: mpsc::UnboundedSender<Cmd>) -> App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        shared: Shared,
+        cmds: mpsc::UnboundedSender<Cmd>,
+    ) -> App {
         let ctx = cc.egui_ctx.clone();
         if let Ok(mut r) = shared.repaint.lock() {
             *r = Some(Box::new(move || ctx.request_repaint()));
@@ -28,7 +32,13 @@ impl App {
         style.visuals.window_rounding = Rounding::same(16.0);
         cc.egui_ctx.set_style(style);
         let v = shared.get();
-        App { shared, cmds, address: v.platform, was_working: false, raised: 0 }
+        App {
+            shared,
+            cmds,
+            address: v.platform,
+            was_working: false,
+            raised: 0,
+        }
     }
     fn send(&self, c: Cmd) {
         let _ = self.cmds.send(c);
@@ -37,7 +47,10 @@ impl App {
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
-        .stroke(egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        ))
         .rounding(Rounding::same(14.0))
         .inner_margin(egui::Margin::same(12.0))
         .show(ui, add);
@@ -69,7 +82,11 @@ impl eframe::App for App {
             #[cfg(not(windows))]
             {
                 let _ = frame;
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if working { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if working {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
             }
             self.was_working = working;
         }

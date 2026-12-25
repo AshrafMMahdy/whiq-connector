@@ -50,7 +50,12 @@ fn say(ctx: &Ctx, line: &str) {
 async fn save(ctx: &Ctx) {
     let c = ctx.cfg.lock().await.clone();
     if let Err(e) = config::save(&ctx.opts.config_path, &c) {
-        ctx.shared.update(|v| v.problem = format!("The connector's settings could not be saved ({}): {e}", ctx.opts.config_path.display()));
+        ctx.shared.update(|v| {
+            v.problem = format!(
+                "The connector's settings could not be saved ({}): {e}",
+                ctx.opts.config_path.display()
+            )
+        });
     }
     ctx.shared.update(|v| {
         v.always = c.always.clone();
@@ -86,18 +91,37 @@ async fn launch_target(ctx: &Ctx, args: &Value) -> Result<(gate::App, Value), St
             return Err(format!("open_app takes the app as apps lists it (`launch_path`, `name` or `bundle_id`) and nothing else: `{k}` is not taken — the connector opens only an installed app the person allows, as it is installed. To open a file, open the app, then use its own Open command"));
         }
     }
-    let want_path = args.get("launch_path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty());
-    let want_name = args.get("name").and_then(Value::as_str).map(str::to_lowercase);
-    let want_id = args.get("bundle_id").and_then(Value::as_str).map(str::to_lowercase);
+    let want_path = args
+        .get("launch_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let want_name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
+    let want_id = args
+        .get("bundle_id")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     if want_path.is_none() && want_name.is_none() && want_id.is_none() {
-        return Err("name the app to open: `launch_path`, `name` or `bundle_id`, as apps lists it".into());
+        return Err(
+            "name the app to open: `launch_path`, `name` or `bundle_id`, as apps lists it".into(),
+        );
     }
     let listed = driver(ctx).await?.call("list_apps", json!({})).await?;
-    let apps = listed.pointer("/structuredContent/apps").and_then(Value::as_array).cloned().unwrap_or_default();
+    let apps = listed
+        .pointer("/structuredContent/apps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let hit = apps.iter().find(|a| {
         let p = a.get("launch_path").and_then(Value::as_str).map(str::trim);
         let n = a.get("name").and_then(Value::as_str).map(str::to_lowercase);
-        let b = a.get("bundle_id").and_then(Value::as_str).map(str::to_lowercase);
+        let b = a
+            .get("bundle_id")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase);
         match want_path {
             Some(w) => p == Some(w),
             None => (want_name.is_some() && n == want_name) || (want_id.is_some() && b == want_id),
@@ -107,11 +131,19 @@ async fn launch_target(ctx: &Ctx, args: &Value) -> Result<(gate::App, Value), St
         return Err(if want_path.is_some() {
             "this launch_path is not one apps lists: give an app's launch_path exactly as apps returned it, or its name".into()
         } else {
-            "no installed app has that name or id: list them with apps, and give its launch_path".into()
+            "no installed app has that name or id: list them with apps, and give its launch_path"
+                .into()
         });
     };
-    let path = a.get("launch_path").and_then(Value::as_str).unwrap_or_default();
-    let name = a.get("name").and_then(Value::as_str).unwrap_or(path).to_string();
+    let path = a
+        .get("launch_path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let name = a
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(path)
+        .to_string();
     if path.is_empty() {
         return Err(format!("{name} has no launch path the connector can check: open it yourself on the computer, or ask the person to"));
     }
@@ -119,27 +151,71 @@ async fn launch_target(ctx: &Ctx, args: &Value) -> Result<(gate::App, Value), St
     if let Some(s) = args.get("session") {
         send["session"] = s.clone();
     }
-    Ok((gate::App { key: gate::key_of_command(path), name }, send))
+    Ok((
+        gate::App {
+            key: gate::key_of_command(path),
+            name,
+        },
+        send,
+    ))
 }
 
 /// The window list without the titles of apps the person has not allowed (owner, 2026-12-19: a title can be an email's subject or a
 /// document's name — it is the person's until they allow that app). The windows stay listed, with their app, pid and id, so the agent
 /// can ask for the app it needs; its titles show once it is allowed. The driver's own text is rebuilt from what is kept.
+///
+/// WHIQ (ledger point 142): hidden at the source, in every part of the answer — the driver's older list (`_legacy_windows`) and any other
+/// object that names a window's title (a `title` or `window_title` beside its `pid`) lose the title the same way, and any other text of the
+/// answer that repeats a hidden title has it taken out; before, `_legacy_windows` carried every title to the agent's model.
 async fn hide_titles(ctx: &Ctx, mut result: Value, grants: &[String]) -> Value {
-    let always: Vec<String> = ctx.cfg.lock().await.always.iter().map(|a| a.app.clone()).collect();
+    let always: Vec<String> = ctx
+        .cfg
+        .lock()
+        .await
+        .always
+        .iter()
+        .map(|a| a.app.clone())
+        .collect();
     let mut g = ctx.gate.lock().await;
+    let mut seen: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+    let mut allowed_pid = |pid: Option<u32>| -> bool {
+        let Some(p) = pid else { return false };
+        *seen.entry(p).or_insert_with(|| {
+            g.app_of_pid(p)
+                .is_some_and(|a| always.contains(&a.key) || grants.contains(&a.key))
+        })
+    };
+    let mut gone: Vec<String> = Vec::new();
+    if let Some(sc) = result.get_mut("structuredContent") {
+        hide_window_titles(sc, &mut allowed_pid, &mut gone);
+        scrub_titles(sc, &gone);
+    }
+    drop(allowed_pid);
+    // an answer with no window list of its own (list_apps) keeps its own text, with the hidden titles taken out of it
+    if result.pointer("/structuredContent/windows").is_none() {
+        if let Some(c) = result.get_mut("content") {
+            scrub_titles(c, &gone);
+        }
+        return result;
+    }
     let mut lines = Vec::new();
     let mut hidden = 0usize;
-    if let Some(windows) = result.pointer_mut("/structuredContent/windows").and_then(Value::as_array_mut) {
+    if let Some(windows) = result
+        .pointer_mut("/structuredContent/windows")
+        .and_then(Value::as_array_mut)
+    {
         for w in windows.iter_mut() {
             let pid = w.get("pid").and_then(Value::as_u64).map(|p| p as u32);
             let app = pid.and_then(|p| g.app_of_pid(p));
-            let allowed = app.as_ref().is_some_and(|a| always.contains(&a.key) || grants.contains(&a.key));
-            let shown_app = w.get("app_name").and_then(Value::as_str).map(str::to_string).or_else(|| app.as_ref().map(|a| a.name.clone())).unwrap_or_default();
+            let allowed = w.get("title_hidden").and_then(Value::as_bool) != Some(true);
+            let shown_app = w
+                .get("app_name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| app.as_ref().map(|a| a.name.clone()))
+                .unwrap_or_default();
             if !allowed {
                 hidden += 1;
-                w["title"] = json!("");
-                w["title_hidden"] = json!(true);
             }
             let title = w.get("title").and_then(Value::as_str).unwrap_or_default();
             lines.push(format!(
@@ -147,7 +223,11 @@ async fn hide_titles(ctx: &Ctx, mut result: Value, grants: &[String]) -> Value {
                 w.get("window_id").map(Value::to_string).unwrap_or_default(),
                 pid.map(|p| p.to_string()).unwrap_or_default(),
                 shown_app,
-                if allowed { format!("\"{title}\"") } else { "(title hidden until the person allows this app)".to_string() }
+                if allowed {
+                    format!("\"{title}\"")
+                } else {
+                    "(title hidden until the person allows this app)".to_string()
+                }
             ));
         }
     }
@@ -156,8 +236,67 @@ async fn hide_titles(ctx: &Ctx, mut result: Value, grants: &[String]) -> Value {
     } else {
         format!("{} windows.", lines.len())
     };
-    result["content"] = json!([{ "type": "text", "text": format!("{head}\n{}", lines.join("\n")) }]);
+    result["content"] =
+        json!([{ "type": "text", "text": format!("{head}\n{}", lines.join("\n")) }]);
     result
+}
+
+/// Every object of `v` that names a window's title — a `title` or `window_title` beside its `pid` (any list: `windows`, the driver's older
+/// `_legacy_windows`, a window nested in an app) — loses the title when its app is not allowed (a window with no `pid` cannot be told
+/// allowed, so it loses it too), and is marked `title_hidden`. The titles taken out are gathered in `gone`.
+fn hide_window_titles(
+    v: &mut Value,
+    allowed: &mut dyn FnMut(Option<u32>) -> bool,
+    gone: &mut Vec<String>,
+) {
+    match v {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|x| hide_window_titles(x, allowed, gone)),
+        Value::Object(o) => {
+            let keys: Vec<&str> = ["title", "window_title"]
+                .into_iter()
+                .filter(|k| o.get(*k).is_some_and(Value::is_string))
+                .collect();
+            let windowish = !keys.is_empty()
+                && ["pid", "window_id", "hwnd", "handle"]
+                    .iter()
+                    .any(|k| o.contains_key(*k));
+            if windowish && !allowed(o.get("pid").and_then(Value::as_u64).map(|p| p as u32)) {
+                for k in keys {
+                    if let Some(t) = o
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                    {
+                        gone.push(t.to_string());
+                    }
+                    o.insert(k.to_string(), json!(""));
+                }
+                o.insert("title_hidden".into(), json!(true));
+            }
+            for (_, x) in o.iter_mut() {
+                hide_window_titles(x, allowed, gone);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Any other text of the answer that repeats a hidden title (a field that copies it, a summary line) has it taken out.
+fn scrub_titles(v: &mut Value, gone: &[String]) {
+    match v {
+        Value::String(t) => {
+            for g in gone {
+                if t.contains(g.as_str()) {
+                    *t = t.replace(g.as_str(), "(title hidden)");
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|x| scrub_titles(x, gone)),
+        Value::Object(o) => o.iter_mut().for_each(|(_, x)| scrub_titles(x, gone)),
+        _ => {}
+    }
 }
 
 fn refusal(code: &str, error: String, app: Option<&gate::App>) -> Value {
@@ -173,7 +312,11 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
             let tool = m.get("tool").and_then(Value::as_str).unwrap_or_default();
             let params = m.get("params").cloned().unwrap_or_else(|| json!({}));
             let Some(kind) = gate::kind(tool) else {
-                return refusal("not_offered", format!("\"{tool}\" is not one of the connector's actions"), None);
+                return refusal(
+                    "not_offered",
+                    format!("\"{tool}\" is not one of the connector's actions"),
+                    None,
+                );
             };
             let app = match kind {
                 Kind::Free => return json!({ "ok": true, "app": null }),
@@ -200,7 +343,11 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
         "describe" => {
             let tool = m.get("tool").and_then(Value::as_str).unwrap_or_default();
             if gate::kind(tool).is_none() {
-                return refusal("not_offered", format!("\"{tool}\" is not one of the connector's actions"), None);
+                return refusal(
+                    "not_offered",
+                    format!("\"{tool}\" is not one of the connector's actions"),
+                    None,
+                );
             }
             let d = match driver(ctx).await {
                 Ok(d) => d,
@@ -208,10 +355,23 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
             };
             match d.request("tools/list", json!({})).await {
                 Ok(v) => {
-                    let hit = v.pointer("/result/tools").and_then(Value::as_array).and_then(|t| t.iter().find(|x| x.get("name").and_then(Value::as_str) == Some(tool)).cloned());
+                    let hit = v
+                        .pointer("/result/tools")
+                        .and_then(Value::as_array)
+                        .and_then(|t| {
+                            t.iter()
+                                .find(|x| x.get("name").and_then(Value::as_str) == Some(tool))
+                                .cloned()
+                        });
                     match hit {
-                        Some(t) => json!({ "ok": true, "description": t.get("description"), "inputSchema": t.get("inputSchema") }),
-                        None => refusal("driver", format!("this computer's driver has no \"{tool}\""), None),
+                        Some(t) => {
+                            json!({ "ok": true, "description": t.get("description"), "inputSchema": t.get("inputSchema") })
+                        }
+                        None => refusal(
+                            "driver",
+                            format!("this computer's driver has no \"{tool}\""),
+                            None,
+                        ),
                     }
                 }
                 Err(e) => refusal("driver", e, None),
@@ -219,15 +379,27 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
         }
         // the person chose "Always allow" in the chat: kept on this computer, listed in the connector's window to remove
         "always" => {
-            let key = m.get("app").and_then(Value::as_str).unwrap_or_default().to_lowercase();
-            let name = m.get("name").and_then(Value::as_str).unwrap_or(&key).to_string();
+            let key = m
+                .get("app")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&key)
+                .to_string();
             if key.is_empty() {
                 return refusal("bad_request", "no app".into(), None);
             }
             {
                 let mut c = ctx.cfg.lock().await;
                 if !c.always.iter().any(|a| a.app == key) {
-                    c.always.push(AllowedApp { app: key, name, since: now() });
+                    c.always.push(AllowedApp {
+                        app: key,
+                        name,
+                        since: now(),
+                    });
                 }
             }
             save(ctx).await;
@@ -236,9 +408,22 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
         "call" => {
             let tool = m.get("tool").and_then(Value::as_str).unwrap_or_default();
             let mut args = m.get("args").cloned().unwrap_or_else(|| json!({}));
-            let grants: Vec<String> = m.get("grants").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_lowercase).collect()).unwrap_or_default();
+            let grants: Vec<String> = m
+                .get("grants")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default();
             let Some(kind) = gate::kind(tool) else {
-                return refusal("not_offered", format!("\"{tool}\" is not one of the connector's actions"), None);
+                return refusal(
+                    "not_offered",
+                    format!("\"{tool}\" is not one of the connector's actions"),
+                    None,
+                );
             };
             let (app, pid) = match kind {
                 Kind::Free => (None, None),
@@ -276,7 +461,8 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
             };
             match d.call(tool, args).await {
                 Ok(mut result) => {
-                    if tool == "list_windows" {
+                    // (point 142: list_apps too — a listing of apps can carry their windows, and so their titles)
+                    if tool == "list_windows" || tool == "list_apps" {
                         result = hide_titles(ctx, result, &grants).await;
                     }
                     if tool == "get_window_state" {
@@ -295,7 +481,10 @@ async fn handle(ctx: &Ctx, m: &Value) -> Value {
 
 /// Now, as RFC 3339 in UTC ("2026-12-18T09:30:00Z"): days to a civil date by Howard Hinnant's algorithm (no date library).
 fn now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -306,18 +495,30 @@ fn now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 #[cfg(windows)]
 fn set_start_with_windows(on: bool) -> Result<(), String> {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
     let run = winreg::RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_SET_VALUE)
+        .open_subkey_with_flags(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            KEY_SET_VALUE,
+        )
         .map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))?;
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        run.set_value("WhiteHatIQConnector", &format!("\"{}\" --minimized", exe.display())).map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))
+        run.set_value(
+            "WhiteHatIQConnector",
+            &format!("\"{}\" --minimized", exe.display()),
+        )
+        .map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))
     } else {
         match run.delete_value("WhiteHatIQConnector") {
             Ok(()) => Ok(()),
@@ -342,8 +543,19 @@ enum After {
 }
 
 /// `cfg`: the settings as main read them (with a link a local install handed over, kept even when it could not be saved).
-pub async fn run(opts: Opts, shared: Shared, mut cmds: mpsc::UnboundedReceiver<Cmd>, cfg: config::Config) {
-    let ctx = Arc::new(Ctx { opts, shared, cfg: Mutex::new(cfg), gate: Mutex::new(Gate::default()), driver: Mutex::new(None) });
+pub async fn run(
+    opts: Opts,
+    shared: Shared,
+    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    cfg: config::Config,
+) {
+    let ctx = Arc::new(Ctx {
+        opts,
+        shared,
+        cfg: Mutex::new(cfg),
+        gate: Mutex::new(Gate::default()),
+        driver: Mutex::new(None),
+    });
     save(&ctx).await;
     let mut linking = false;
     loop {
@@ -381,7 +593,11 @@ pub async fn run(opts: Opts, shared: Shared, mut cmds: mpsc::UnboundedReceiver<C
             After::Idle => loop {
                 match cmds.recv().await {
                     None => return,
-                    Some(c) => if local_cmd(&ctx, c, &mut linking).await { break },
+                    Some(c) => {
+                        if local_cmd(&ctx, c, &mut linking).await {
+                            break;
+                        }
+                    }
                 }
             },
         }
@@ -397,7 +613,10 @@ async fn link_to(ctx: &Ctx, p: &str, in_chat: bool, linking: &mut bool) {
         cfg.email.clear();
     }
     save(ctx).await;
-    ctx.shared.update(|v| { v.code_in_chat = in_chat; v.offer = None; });
+    ctx.shared.update(|v| {
+        v.code_in_chat = in_chat;
+        v.offer = None;
+    });
     *linking = true;
 }
 
@@ -406,11 +625,21 @@ async fn link_to(ctx: &Ctx, p: &str, in_chat: bool, linking: &mut bool) {
 async fn offer(ctx: &Ctx, p: &str, connected: bool) -> bool {
     let p = match handoff::origin_of(p) {
         Ok(p) => p,
-        Err(e) => { ctx.shared.update(|v| v.problem = format!("The chat's link was not used: {e}.")); return false; }
+        Err(e) => {
+            ctx.shared
+                .update(|v| v.problem = format!("The chat's link was not used: {e}."));
+            return false;
+        }
     };
-    let (cur, linked) = { let c = ctx.cfg.lock().await; (c.platform.clone(), !c.token.is_empty()) };
+    let (cur, linked) = {
+        let c = ctx.cfg.lock().await;
+        (c.platform.clone(), !c.token.is_empty())
+    };
     let pairing_here = ctx.shared.get().code.is_some() && handoff::same_platform(&cur, &p);
-    ctx.shared.update(|v| { v.raise += 1; v.problem.clear(); });
+    ctx.shared.update(|v| {
+        v.raise += 1;
+        v.problem.clear();
+    });
     if handoff::same_platform(&cur, &p) && linked {
         say(ctx, &format!("ALREADY {p}"));
         return !connected;
@@ -435,7 +664,10 @@ async fn local_cmd(ctx: &Ctx, c: Cmd, linking: &mut bool) -> bool {
         }
         Cmd::Offer(p) => offer(ctx, &p, false).await,
         Cmd::AcceptOffer(seen) => match ctx.shared.get().offer {
-            Some(p) if p == seen => { link_to(ctx, &p, true, linking).await; true }
+            Some(p) if p == seen => {
+                link_to(ctx, &p, true, linking).await;
+                true
+            }
             _ => false,
         },
         Cmd::DeclineOffer => {
@@ -484,7 +716,13 @@ async fn local_cmd(ctx: &Ctx, c: Cmd, linking: &mut bool) -> bool {
 }
 
 /// One connection, until it ends.
-async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::UnboundedReceiver<Cmd>, linking: &mut bool) -> After {
+async fn session(
+    ctx: &Arc<Ctx>,
+    platform: &str,
+    token: &str,
+    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    linking: &mut bool,
+) -> After {
     ctx.shared.update(|v| {
         v.status = format!("Connecting to {platform}…");
         v.problem.clear();
@@ -501,7 +739,11 @@ async fn session(ctx: &Arc<Ctx>, platform: &str, token: &str, cmds: &mut mpsc::U
         }
     };
     let (mut tx, mut rx) = ws.split();
-    let first = if token.is_empty() { json!({ "type": "pair" }) } else { json!({ "type": "hello", "token": token, "origin": platform }) };
+    let first = if token.is_empty() {
+        json!({ "type": "pair" })
+    } else {
+        json!({ "type": "hello", "token": token, "origin": platform })
+    };
     if tx.send(Message::Text(first.to_string())).await.is_err() {
         return After::Retry;
     }
@@ -644,7 +886,7 @@ async fn gone(ctx: &Ctx, code: Option<u16>) -> After {
                 c.token.clear();
                 c.email.clear();
             }
-            save(ctx).await;   // a save that fails is said in the window
+            save(ctx).await; // a save that fails is said in the window
             say(ctx, "STATUS link removed");
             ctx.shared.update(|v| {
                 v.linked = false;
@@ -662,9 +904,59 @@ async fn gone(ctx: &Ctx, code: Option<u16>) -> After {
             After::Idle
         }
         _ => {
-            ctx.shared.update(|v| v.status = "Connection lost — trying again shortly".into());
+            ctx.shared
+                .update(|v| v.status = "Connection lost — trying again shortly".into());
             After::Retry
         }
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WHIQ (point 142): the titles of a window whose app is not allowed are taken out of every part of the answer — the window list,
+    /// the driver's older `_legacy_windows`, any field that repeats one — and an allowed app's stay.
+    #[test]
+    fn hidden_titles_leave_every_part_of_the_answer() {
+        let mut sc = json!({
+            "windows": [
+                {"window_id": 1, "pid": 10, "app_name": "Outlook", "title": "RE: salary review - Inbox"},
+                {"window_id": 2, "pid": 20, "app_name": "Excel", "title": "budget.xlsx"}
+            ],
+            "_legacy_windows": [
+                {"hwnd": 111, "pid": 10, "title": "RE: salary review - Inbox", "class": "rctrl_renwnd32"},
+                {"hwnd": 222, "pid": 20, "title": "budget.xlsx"},
+                {"hwnd": 333, "title": "a window the driver gives no process for"}
+            ],
+            "foreground": "RE: salary review - Inbox",
+            "apps": [{"name": "Outlook", "pid": 10, "windows": [{"pid": 10, "window_title": "RE: salary review - Inbox"}]}]
+        });
+        let mut allowed = |pid: Option<u32>| pid == Some(20);
+        let mut gone = Vec::new();
+        hide_window_titles(&mut sc, &mut allowed, &mut gone);
+        scrub_titles(&mut sc, &gone);
+        let text = sc.to_string();
+        assert!(
+            !text.contains("salary") && !text.contains("no process for"),
+            "{text}"
+        );
+        assert_eq!(
+            sc["windows"][1]["title"], "budget.xlsx",
+            "an allowed app's title stays"
+        );
+        assert_eq!(sc["_legacy_windows"][1]["title"], "budget.xlsx");
+        assert_eq!(sc["windows"][0]["title_hidden"], true);
+        assert_eq!(sc["_legacy_windows"][0]["title_hidden"], true);
+        assert_eq!(
+            sc["_legacy_windows"][0]["class"], "rctrl_renwnd32",
+            "the rest of the row is kept"
+        );
+        assert_eq!(sc["foreground"], "(title hidden)");
+        assert_eq!(sc["apps"][0]["windows"][0]["window_title"], "");
+        assert_eq!(
+            sc["apps"][0]["name"], "Outlook",
+            "an app's name is not a title"
+        );
+    }
+}

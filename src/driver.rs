@@ -27,7 +27,11 @@ pub struct Driver {
 pub fn default_path() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    dir.join("driver").join(if cfg!(windows) { "cua-driver.exe" } else { "cua-driver" })
+    dir.join("driver").join(if cfg!(windows) {
+        "cua-driver.exe"
+    } else {
+        "cua-driver"
+    })
 }
 
 impl Driver {
@@ -36,7 +40,8 @@ impl Driver {
         if !path.exists() {
             return Err(format!("the desktop driver is not at {} — install the connector again from its zip (it carries the driver in its \"driver\" folder)", path.display()));
         }
-        std::fs::create_dir_all(home).map_err(|e| format!("the driver's folder {} cannot be made: {e}", home.display()))?;
+        std::fs::create_dir_all(home)
+            .map_err(|e| format!("the driver's folder {} cannot be made: {e}", home.display()))?;
         let mut cmd = Command::new(path);
         cmd.arg("mcp")
             // telemetry off (its default is on), no update check of its own (the connector's release pins it), its files in our folder
@@ -54,9 +59,14 @@ impl Driver {
             // no console window of its own
             cmd.creation_flags(0x0800_0000);
         }
-        let mut child = cmd.spawn().map_err(|e| format!("the desktop driver did not start ({}): {e}", path.display()))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("the desktop driver did not start ({}): {e}", path.display()))?;
         let stdin = child.stdin.take().ok_or("the driver gave no input pipe")?;
-        let stdout = child.stdout.take().ok_or("the driver gave no output pipe")?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("the driver gave no output pipe")?;
         let stderr = child.stderr.take();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let ended = Arc::new(Mutex::new(None));
@@ -80,26 +90,43 @@ impl Driver {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
-                    let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-                    let Some(id) = v.get("id").and_then(Value::as_u64) else { continue };
+                    let Ok(v) = serde_json::from_str::<Value>(&l) else {
+                        continue;
+                    };
+                    let Some(id) = v.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
                     if let Some(tx) = pending.lock().await.remove(&id) {
                         let _ = tx.send(v);
                     }
                 }
                 let why = last.lock().await.clone();
-                *ended.lock().await = Some(if why.is_empty() { "it stopped".into() } else { why });
+                *ended.lock().await = Some(if why.is_empty() {
+                    "it stopped".into()
+                } else {
+                    why
+                });
                 // every call still waiting is answered: the driver is gone
                 for (_, tx) in pending.lock().await.drain() {
                     let _ = tx.send(json!({ "error": { "message": "the desktop driver stopped while this call ran" } }));
                 }
             });
         }
-        let d = Arc::new(Driver { stdin: Mutex::new(stdin), pending, next: AtomicU64::new(1), _child: Mutex::new(child), ended });
+        let d = Arc::new(Driver {
+            stdin: Mutex::new(stdin),
+            pending,
+            next: AtomicU64::new(1),
+            _child: Mutex::new(child),
+            ended,
+        });
         let init = d
             .request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "whiq-connector", "version": env!("CARGO_PKG_VERSION") } }))
             .await?;
         if init.get("error").is_some() {
-            return Err(format!("the desktop driver refused to start its session: {}", init["error"]));
+            return Err(format!(
+                "the desktop driver refused to start its session: {}",
+                init["error"]
+            ));
         }
         d.notify("notifications/initialized", json!({})).await?;
         Ok(d)
@@ -109,12 +136,17 @@ impl Driver {
         let mut s = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
         s.push(b'\n');
         let mut w = self.stdin.lock().await;
-        w.write_all(&s).await.map_err(|e| format!("the desktop driver is not listening: {e}"))?;
-        w.flush().await.map_err(|e| format!("the desktop driver is not listening: {e}"))
+        w.write_all(&s)
+            .await
+            .map_err(|e| format!("the desktop driver is not listening: {e}"))?;
+        w.flush()
+            .await
+            .map_err(|e| format!("the desktop driver is not listening: {e}"))
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
-        self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
+        self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+            .await
     }
 
     /// One JSON-RPC request; its whole answer (result or error).
@@ -125,18 +157,28 @@ impl Driver {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
-        if let Err(e) = self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await {
+        if let Err(e) = self
+            .write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await
+        {
             self.pending.lock().await.remove(&id);
             return Err(e);
         }
-        rx.await.map_err(|_| "the desktop driver stopped while this call ran".to_string())
+        rx.await
+            .map_err(|_| "the desktop driver stopped while this call ran".to_string())
     }
 
     /// A driver tool's answer: MCP's `result` (content, structuredContent, isError), or the error in words.
     pub async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-        let v = self.request("tools/call", json!({ "name": tool, "arguments": args })).await?;
+        let v = self
+            .request("tools/call", json!({ "name": tool, "arguments": args }))
+            .await?;
         if let Some(e) = v.get("error") {
-            return Err(e.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| e.to_string()));
+            return Err(e
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| e.to_string()));
         }
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
     }

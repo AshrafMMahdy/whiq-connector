@@ -38,7 +38,11 @@ pub struct Config {
 /// has no settings folder at all (no APPDATA / HOME): said by the caller, never replaced by another folder.
 pub fn home() -> Option<PathBuf> {
     let base = dirs::config_dir()?;
-    Some(if cfg!(windows) { base.join("WhiteHatIQ").join("Connector") } else { base.join("whiq-connector") })
+    Some(if cfg!(windows) {
+        base.join("WhiteHatIQ").join("Connector")
+    } else {
+        base.join("whiq-connector")
+    })
 }
 
 /// The settings, and a sentence for the person when the file was there but could not be used: it is kept beside, renamed (never
@@ -82,13 +86,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("whiq-connector-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("config.json");
-        assert_eq!(load(&p).1, None, "no file yet: the first start, nothing to say");
+        assert_eq!(
+            load(&p).1,
+            None,
+            "no file yet: the first start, nothing to say"
+        );
         std::fs::write(&p, "{ not json").unwrap();
         let (c, note) = load(&p);
         assert!(c.token.is_empty() && c.always.is_empty());
         let note = note.expect("a damaged file is said");
-        assert!(note.contains("damaged") && note.contains("kept as"), "{note}");
-        assert!(!p.exists(), "the damaged file was moved aside, not left to be overwritten");
+        assert!(
+            note.contains("damaged") && note.contains("kept as"),
+            "{note}"
+        );
+        assert!(
+            !p.exists(),
+            "the damaged file was moved aside, not left to be overwritten"
+        );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "it is kept");
         std::fs::remove_dir_all(&dir).unwrap();
     }
