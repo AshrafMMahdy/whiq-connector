@@ -61,10 +61,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(v: View) -> Shared {
-        Shared {
-            view: Arc::new(Mutex::new(v)),
-            repaint: Arc::new(Mutex::new(None)),
-        }
+        Shared { view: Arc::new(Mutex::new(v)), repaint: Arc::new(Mutex::new(None)) }
     }
     pub fn update(&self, f: impl FnOnce(&mut View)) {
         if let Ok(mut v) = self.view.lock() {

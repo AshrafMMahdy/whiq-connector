@@ -20,8 +20,7 @@ pub fn ws_url(platform: &str) -> Result<Url, String> {
         "http" => "ws",
         other => return Err(format!("\"{other}:\" is not a web address — type it as you open White Hat IQ in the browser (https://…)")),
     };
-    u.set_scheme(scheme)
-        .map_err(|_| "this address cannot be used".to_string())?;
+    u.set_scheme(scheme).map_err(|_| "this address cannot be used".to_string())?;
     u.set_path("/api/desktop-link/ws");
     u.set_query(None);
     u.set_fragment(None);
@@ -37,9 +36,7 @@ fn proxy_for(target: &Url) -> Result<Option<String>, String> {
     for var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         if let Ok(v) = std::env::var(var) {
             if !v.trim().is_empty() {
-                let p = Url::parse(v.trim()).ok().and_then(|u| {
-                    Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?))
-                });
+                let p = Url::parse(v.trim()).ok().and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)));
                 return Ok(Some(p.unwrap_or_else(|| v.trim().to_string())));
             }
         }
@@ -50,11 +47,7 @@ fn proxy_for(target: &Url) -> Result<Option<String>, String> {
 #[cfg(windows)]
 fn windows_proxy(host: &str) -> Result<Option<String>, String> {
     use winreg::enums::HKEY_CURRENT_USER;
-    let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
-    else {
-        return Ok(None);
-    };
+    let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") else { return Ok(None) };
     let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
     let server: String = key.get_value("ProxyServer").unwrap_or_default();
     let bypass: String = key.get_value("ProxyOverride").unwrap_or_default();
@@ -64,11 +57,7 @@ fn windows_proxy(host: &str) -> Result<Option<String>, String> {
             return Ok(None);
         }
         // "host:port", or per scheme "http=h:p;https=h:p"
-        let pick = server
-            .split(';')
-            .find_map(|p| p.strip_prefix("https="))
-            .or_else(|| server.split(';').find_map(|p| p.strip_prefix("http=")))
-            .unwrap_or(server.as_str());
+        let pick = server.split(';').find_map(|p| p.strip_prefix("https=")).or_else(|| server.split(';').find_map(|p| p.strip_prefix("http="))).unwrap_or(server.as_str());
         return Ok(Some(pick.trim().to_string()));
     }
     if !pac.trim().is_empty() {
@@ -104,9 +93,7 @@ pub fn pac_in_use() -> bool {
     #[cfg(windows)]
     {
         use winreg::enums::HKEY_CURRENT_USER;
-        if let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
-        {
+        if let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") {
             let pac: String = key.get_value("AutoConfigURL").unwrap_or_default();
             return !pac.trim().is_empty();
         }
@@ -116,13 +103,8 @@ pub fn pac_in_use() -> bool {
 
 /// A TCP connection to `host:port`, through the proxy when there is one (HTTP CONNECT).
 async fn tcp_to(target: &Url) -> Result<TcpStream, String> {
-    let host = target
-        .host_str()
-        .ok_or("the address has no host")?
-        .to_string();
-    let port = target
-        .port_or_known_default()
-        .ok_or("the address has no port")?;
+    let host = target.host_str().ok_or("the address has no host")?.to_string();
+    let port = target.port_or_known_default().ok_or("the address has no port")?;
     match proxy_for(target)? {
         None => TcpStream::connect((host.as_str(), port)).await.map_err(|e| {
             let pac = if pac_in_use() { " This computer's network settings use a proxy configuration script, which the connector does not read: ask IT to let it reach this address directly, or to set the proxy for it." } else { "" };
@@ -155,20 +137,13 @@ async fn tcp_to(target: &Url) -> Result<TcpStream, String> {
 
 /// "WhiteHatIQ-Connector/<version> (<computer name>)" — the platform names the linked computer by it.
 pub fn user_agent() -> String {
-    format!(
-        "WhiteHatIQ-Connector/{} ({})",
-        env!("CARGO_PKG_VERSION"),
-        gethostname::gethostname().to_string_lossy()
-    )
+    format!("WhiteHatIQ-Connector/{} ({})", env!("CARGO_PKG_VERSION"), gethostname::gethostname().to_string_lossy())
 }
 
 pub async fn connect(platform: &str) -> Result<Ws, String> {
     let url = ws_url(platform)?;
     let tcp = tcp_to(&url).await?;
-    let mut req = url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| e.to_string())?;
+    let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
     if let Ok(v) = HeaderValue::from_str(&user_agent()) {
         req.headers_mut().insert("user-agent", v);
     }
@@ -185,17 +160,9 @@ mod tests {
     use super::*;
     #[test]
     fn the_link_address_follows_the_platform_address() {
-        assert_eq!(
-            ws_url("https://app.example.com/").unwrap().as_str(),
-            "wss://app.example.com/api/desktop-link/ws"
-        );
-        assert_eq!(
-            ws_url("http://localhost:5900/chat?x=1").unwrap().as_str(),
-            "ws://localhost:5900/api/desktop-link/ws"
-        );
+        assert_eq!(ws_url("https://app.example.com/").unwrap().as_str(), "wss://app.example.com/api/desktop-link/ws");
+        assert_eq!(ws_url("http://localhost:5900/chat?x=1").unwrap().as_str(), "ws://localhost:5900/api/desktop-link/ws");
         assert!(ws_url("ftp://x").unwrap_err().contains("not a web address"));
-        assert!(ws_url("app.example.com")
-            .unwrap_err()
-            .contains("not an address"));
+        assert!(ws_url("app.example.com").unwrap_err().contains("not an address"));
     }
 }

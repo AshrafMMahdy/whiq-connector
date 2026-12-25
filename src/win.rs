@@ -4,8 +4,8 @@
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    MessageBoxW, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_SHOWNOACTIVATE,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -24,14 +24,7 @@ pub fn already_running() -> bool {
 pub fn message(title: &str, text: &str) {
     let (t, m) = (wide(title), wide(text));
     // SAFETY: NUL-terminated wide strings, no owner window.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            m.as_ptr(),
-            t.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    unsafe { MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
 /// While an agent works: shown (restored if minimised) and kept above other windows, WITHOUT being activated — the person's app keeps
@@ -42,14 +35,6 @@ pub fn bring_forward(hwnd: HWND, on: bool) {
         if on {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        SetWindowPos(
-            hwnd,
-            if on { HWND_TOPMOST } else { HWND_NOTOPMOST },
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        SetWindowPos(hwnd, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }

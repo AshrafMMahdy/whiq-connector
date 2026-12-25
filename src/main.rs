@@ -49,15 +49,7 @@ fn is_link(x: &str) -> bool {
 }
 
 fn parse(v: Vec<String>) -> Result<Args, String> {
-    let mut a = Args {
-        offer: None,
-        platform: None,
-        minimized: false,
-        config: None,
-        driver: None,
-        headless: false,
-        no_browser: false,
-    };
+    let mut a = Args { offer: None, platform: None, minimized: false, config: None, driver: None, headless: false, no_browser: false };
     // A chat's link opens the connector alone: the installer registers `"…whiq-connector.exe" -- "%1"`, so whatever a page puts in
     // the link stays one argument after `--` — and a link beside any other argument (another driver, another settings file) is refused.
     if v.iter().any(|x| x == "--" || is_link(x)) {
@@ -94,10 +86,7 @@ fn main() {
         Err(e) => {
             // started from a link in the browser, the person sees it (a window app has no console)
             #[cfg(windows)]
-            win::message(
-                "White Hat IQ connector",
-                &format!("The connector was not started: {e}."),
-            );
+            win::message("White Hat IQ connector", &format!("The connector was not started: {e}."));
             eprintln!("whiq-connector: {e}");
             std::process::exit(2);
         }
@@ -128,10 +117,7 @@ fn main() {
     // once and taken out of the environment, so the desktop driver this app starts never sees it
     let given = std::env::var("WHIQ_CONNECTOR_LINK").ok();
     std::env::remove_var("WHIQ_CONNECTOR_LINK");
-    match (
-        &a.platform,
-        given.as_deref().and_then(|g| g.trim().split_once(' ')),
-    ) {
+    match (&a.platform, given.as_deref().and_then(|g| g.trim().split_once(' '))) {
         (Some(p), Some((token, email))) => {
             cfg.platform = p.trim().trim_end_matches('/').to_string();
             cfg.token = token.to_string();
@@ -143,16 +129,10 @@ fn main() {
         (Some(p), None) if cfg.platform.is_empty() => {
             cfg.platform = p.trim().trim_end_matches('/').to_string();
         }
-        (None, Some(_)) => eprintln!(
-            "whiq-connector: WHIQ_CONNECTOR_LINK was given without --platform: it is not used"
-        ),
+        (None, Some(_)) => eprintln!("whiq-connector: WHIQ_CONNECTOR_LINK was given without --platform: it is not used"),
         _ => {}
     }
-    let shared = Shared::new(View {
-        platform: cfg.platform.clone(),
-        problem: unreadable.unwrap_or_default(),
-        ..View::default()
-    });
+    let shared = Shared::new(View { platform: cfg.platform.clone(), problem: unreadable.unwrap_or_default(), ..View::default() });
     let (tx, rx) = mpsc::unbounded_channel::<Cmd>();
     if let Some(p) = &a.offer {
         let _ = tx.send(Cmd::Offer(p.clone()));
@@ -178,17 +158,11 @@ fn main() {
                         ("link", url) => Cmd::Link(url.to_string()),
                         ("offer", link) => match handoff::platform_of(link) {
                             Ok(p) => Cmd::Offer(p),
-                            Err(e) => {
-                                println!("REFUSED {e}");
-                                continue;
-                            }
+                            Err(e) => { println!("REFUSED {e}"); continue }
                         },
                         ("accept", _) => match offered.get().offer {
                             Some(p) => Cmd::AcceptOffer(p),
-                            None => {
-                                println!("REFUSED no link is offered: nothing to accept");
-                                continue;
-                            }
+                            None => { println!("REFUSED no link is offered: nothing to accept"); continue }
                         },
                         ("decline", _) => Cmd::DeclineOffer,
                         ("stop", _) => Cmd::Stop,
@@ -212,22 +186,15 @@ fn main() {
     rt.spawn(handoff::serve(tx.clone(), shared.clone()));
     std::thread::spawn(move || rt.block_on(link::run(opts, shared2, rx, cfg)));
     let native = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("White Hat IQ connector")
-            .with_inner_size([420.0, 460.0]),
+        viewport: eframe::egui::ViewportBuilder::default().with_title("White Hat IQ connector").with_inner_size([420.0, 460.0]),
         ..Default::default()
     };
-    let shown = eframe::run_native(
-        "White Hat IQ connector",
-        native,
-        Box::new(move |cc| {
-            if a.minimized {
-                cc.egui_ctx
-                    .send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(true));
-            }
-            Ok(Box::new(ui::App::new(cc, shared, tx)))
-        }),
-    );
+    let shown = eframe::run_native("White Hat IQ connector", native, Box::new(move |cc| {
+        if a.minimized {
+            cc.egui_ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(true));
+        }
+        Ok(Box::new(ui::App::new(cc, shared, tx)))
+    }));
     // no window, no Stop: the connector does not run without one (it ends, and says why — a window app has no console)
     if let Err(e) = shown {
         let why = format!("The White Hat IQ connector could not open its window ({e}), so it does not run: without its window there is no Stop. On a virtual machine or a remote desktop with no graphics driver, ask IT to enable one.");
@@ -248,23 +215,10 @@ mod tests {
 
     #[test]
     fn a_link_opens_the_connector_alone() {
-        assert_eq!(
-            parse(v(&["--", LINK])).unwrap().offer.as_deref(),
-            Some("https://app.example.com")
-        );
-        assert_eq!(
-            parse(v(&[LINK])).unwrap().offer.as_deref(),
-            Some("https://app.example.com")
-        );
+        assert_eq!(parse(v(&["--", LINK])).unwrap().offer.as_deref(), Some("https://app.example.com"));
+        assert_eq!(parse(v(&[LINK])).unwrap().offer.as_deref(), Some("https://app.example.com"));
         // what a crafted link could add, after `--` or around the link: refused, nothing taken from it
-        for bad in [
-            vec!["--", LINK, "--driver", "C:\\x.exe"],
-            vec!["--", LINK, "--config", "x.json"],
-            vec![LINK, "--driver", "x"],
-            vec!["--driver", "x", LINK],
-            vec!["--", "--driver", "x"],
-            vec!["--"],
-        ] {
+        for bad in [vec!["--", LINK, "--driver", "C:\\x.exe"], vec!["--", LINK, "--config", "x.json"], vec![LINK, "--driver", "x"], vec!["--driver", "x", LINK], vec!["--", "--driver", "x"], vec!["--"]] {
             let e = parse(v(&bad)).err().unwrap_or_default();
             assert!(e.contains("opens the connector alone"), "{bad:?}: {e}");
         }
