@@ -188,13 +188,30 @@ fn hide_window_titles(v: &mut Value, allowed: &mut dyn FnMut(Option<u32>) -> boo
         Value::Array(items) => items.iter_mut().for_each(|x| hide_window_titles(x, allowed, gone)),
         Value::Object(o) => {
             let keys: Vec<&str> = ["title", "window_title"].into_iter().filter(|k| o.get(*k).is_some_and(Value::is_string)).collect();
-            let windowish = !keys.is_empty() && ["pid", "window_id", "hwnd", "handle"].iter().any(|k| o.contains_key(*k));
-            if windowish && !allowed(o.get("pid").and_then(Value::as_u64).map(|p| p as u32)) {
+            // a list of an app's window titles as plain strings ({"name": "Outlook", "pid": 10, "windows": ["RE: …"]})
+            let lists: Vec<&str> = ["windows", "titles", "window_titles"]
+                .into_iter()
+                .filter(|k| o.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)))
+                .collect();
+            // a window, or an app with its windows: named by a process or window id, or by its app alone (then no process proves it
+            // allowed, and its titles are hidden)
+            let owned = ["pid", "window_id", "hwnd", "handle", "app_name", "app", "process", "bundle_id"].iter().any(|k| o.contains_key(*k));
+            if owned && !(keys.is_empty() && lists.is_empty()) && !allowed(o.get("pid").and_then(Value::as_u64).map(|p| p as u32)) {
                 for k in keys {
                     if let Some(t) = o.get(k).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
                         gone.push(t.to_string());
                     }
                     o.insert(k.to_string(), json!(""));
+                }
+                for k in lists {
+                    if let Some(a) = o.get_mut(k).and_then(Value::as_array_mut) {
+                        for t in a.iter_mut() {
+                            if let Some(s) = t.as_str().filter(|s| !s.trim().is_empty()) {
+                                gone.push(s.to_string());
+                            }
+                            *t = json!("");
+                        }
+                    }
                 }
                 o.insert("title_hidden".into(), json!(true));
             }
@@ -206,7 +223,8 @@ fn hide_window_titles(v: &mut Value, allowed: &mut dyn FnMut(Option<u32>) -> boo
     }
 }
 
-/// Any other text of the answer that repeats a hidden title (a field that copies it, a summary line) has it taken out.
+/// Any other text of the answer that repeats a hidden title (a field that copies it, a summary line) has it taken out. An allowed
+/// window's own title and an app's name are left as they are: a hidden title inside them ("Inbox" in "Inbox - Outlook") is theirs.
 fn scrub_titles(v: &mut Value, gone: &[String]) {
     match v {
         Value::String(t) => {
@@ -217,7 +235,19 @@ fn scrub_titles(v: &mut Value, gone: &[String]) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|x| scrub_titles(x, gone)),
-        Value::Object(o) => o.iter_mut().for_each(|(_, x)| scrub_titles(x, gone)),
+        Value::Object(o) => {
+            let shown = o.get("title_hidden").and_then(Value::as_bool) != Some(true);
+            for (k, x) in o.iter_mut() {
+                let own = (matches!(k.as_str(), "app_name" | "app" | "name" | "process" | "bundle_id") && x.is_string())
+                    || (shown && matches!(k.as_str(), "title" | "window_title") && x.is_string())
+                    || (shown
+                        && matches!(k.as_str(), "windows" | "titles" | "window_titles")
+                        && x.as_array().is_some_and(|a| a.iter().all(Value::is_string)));
+                if !own {
+                    scrub_titles(x, gone);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -778,5 +808,31 @@ mod tests {
             sc["apps"][0]["name"], "Outlook",
             "an app's name is not a title"
         );
+    }
+
+    /// WHIQ (point 142, review): titles given as plain strings, and a window named by its app alone, are hidden too; an allowed
+    /// window's own title that contains a hidden one keeps it.
+    #[test]
+    fn plain_string_titles_and_app_only_windows_are_hidden() {
+        let mut sc = json!({
+            "apps": [
+                {"name": "Outlook", "pid": 10, "windows": ["Inbox", "RE: salary review"]},
+                {"app_name": "Chrome", "title": "Bank statement - Chrome"},
+                {"name": "Excel", "pid": 20, "windows": ["Inbox tracker.xlsx"]}
+            ],
+            "summary": "3 apps; focused: RE: salary review"
+        });
+        let mut allowed = |pid: Option<u32>| pid == Some(20);
+        let mut gone = Vec::new();
+        hide_window_titles(&mut sc, &mut allowed, &mut gone);
+        scrub_titles(&mut sc, &gone);
+        let text = sc.to_string();
+        assert!(!text.contains("salary") && !text.contains("Bank statement"), "{text}");
+        assert_eq!(sc["apps"][0]["windows"], json!(["", ""]));
+        assert_eq!(sc["apps"][0]["title_hidden"], true);
+        assert_eq!(sc["apps"][1]["title"], "", "no process proves Chrome allowed: its title is hidden");
+        assert_eq!(sc["apps"][2]["windows"][0], "Inbox tracker.xlsx", "an allowed app's titles stay, a hidden one inside them too");
+        assert_eq!(sc["apps"][0]["name"], "Outlook");
+        assert_eq!(sc["summary"], "3 apps; focused: (title hidden)");
     }
 }
