@@ -421,9 +421,18 @@ fn now() -> String {
 #[cfg(windows)]
 fn set_start_with_windows(on: bool) -> Result<(), String> {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
-    let run = winreg::RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_SET_VALUE)
-        .map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))?;
+    const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    // a profile with no start-up list yet (a new or a cleaned one) gets it, as every Windows app's first entry makes it
+    let opened = if on {
+        hkcu.create_subkey_with_flags(RUN, KEY_SET_VALUE).map(|(k, _)| k)
+    } else {
+        match hkcu.open_subkey_with_flags(RUN, KEY_SET_VALUE) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), // no list: nothing to take out
+            r => r,
+        }
+    };
+    let run = opened.map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))?;
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         run.set_value("WhiteHatIQConnector", &format!("\"{}\" --minimized", exe.display())).map_err(|e| format!("Windows' start-up list cannot be changed: {e}"))

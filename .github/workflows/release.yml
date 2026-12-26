@@ -163,7 +163,9 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "the installed app: --version exit $($p.ExitCode)" }
           Write-Host "installed: $((Get-Content iv.txt -Raw).Trim())"
           # "Start with Windows" (written by the app when ticked) goes with the uninstall
-          New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WhiteHatIQConnector -Value "`"$dir\whiq-connector.exe`" --minimized" -Force | Out-Null
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run | Out-Null }   # a runner profile may have no start-up list yet (the app makes it too)
+          New-ItemProperty -Path $run -Name WhiteHatIQConnector -Value "`"$dir\whiq-connector.exe`" --minimized" -Force | Out-Null
           $p = Start-Process msiexec -ArgumentList "/x `"$((Resolve-Path $msi).Path)`" /qn /l*v uninstall.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 60; throw "uninstall: exit $($p.ExitCode)" }
           if (Test-Path "$dir\whiq-connector.exe") { throw 'uninstalled: the app is still there' }
