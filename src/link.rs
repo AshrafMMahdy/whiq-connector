@@ -143,11 +143,13 @@ async fn hide_titles(ctx: &Ctx, mut result: Value, grants: &[String]) -> Value {
         scrub_titles(sc, &gone);
     }
     drop(allowed_pid);
-    // an answer with no window list of its own (list_apps) keeps its own text, with the hidden titles taken out of it
+    // an answer with no window list of its own (list_apps) keeps its own text, with the hidden titles taken out of it, and says
+    // first what was hidden, why, and how to see it (as the window list does)
     if result.pointer("/structuredContent/windows").is_none() {
         if let Some(c) = result.get_mut("content") {
             scrub_titles(c, &gone);
         }
+        say_hidden(&mut result, gone.len());
         return result;
     }
     let mut lines = Vec::new();
@@ -220,6 +222,20 @@ fn hide_window_titles(v: &mut Value, allowed: &mut dyn FnMut(Option<u32>) -> boo
             }
         }
         _ => {}
+    }
+}
+
+/// An answer whose titles were hidden says so first: how many, why, and how to see them.
+fn say_hidden(result: &mut Value, n: usize) {
+    if n == 0 {
+        return;
+    }
+    let why = format!(
+        "The titles of {n} windows are hidden: the person has not allowed their app on this computer. Ask for the app you need (look at one of its windows: the person is asked), then list again."
+    );
+    match result.get_mut("content").and_then(Value::as_array_mut) {
+        Some(items) => items.insert(0, json!({ "type": "text", "text": why })),
+        None => result["content"] = json!([{ "type": "text", "text": why }]),
     }
 }
 
@@ -834,5 +850,10 @@ mod tests {
         assert_eq!(sc["apps"][2]["windows"][0], "Inbox tracker.xlsx", "an allowed app's titles stay, a hidden one inside them too");
         assert_eq!(sc["apps"][0]["name"], "Outlook");
         assert_eq!(sc["summary"], "3 apps; focused: (title hidden)");
+        // the answer says first what was hidden, why, and how to see it
+        let mut answer = json!({"content": [{"type": "text", "text": "3 apps"}], "structuredContent": sc});
+        say_hidden(&mut answer, gone.len());
+        assert!(answer["content"][0]["text"].as_str().unwrap().starts_with("The titles of 3 windows are hidden: the person has not allowed their app"), "{answer}");
+        assert_eq!(answer["content"][1]["text"], "3 apps");
     }
 }

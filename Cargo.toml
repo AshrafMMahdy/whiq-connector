@@ -1,6 +1,6 @@
 [package]
 name = "whiq-connector"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "White Hat IQ connector: links a computer to the platform so its agents can use the apps the person allows (item 69.3)"
 license = "UNLICENSED"
